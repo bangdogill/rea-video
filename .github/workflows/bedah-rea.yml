@@ -76,7 +76,10 @@ jobs:
           # rapidocr-onnxruntime menarik opencv-python (GUI) yang bentrok dengan
           # opencv-python-headless; samakan dengan cara resmi repo-nya.
           python -m pip uninstall -y opencv-python || true
-          python -m pip install "opencv-python-headless>=4.8,<5"
+          # uninstall GUI ikut menghapus file cv2 bersama; wajib force-reinstall
+          # headless-nya (tanpa ini: AttributeError cv2.cvtColor, run #3 fork).
+          python -m pip install --force-reinstall "opencv-python-headless>=4.8,<5"
+          python -c "import cv2; assert hasattr(cv2, 'cvtColor'), 'cv2 rusak'; print('cv2 ok', cv2.__version__)"
           python -m pip install yt-dlp
           rea-video --help > /dev/null
           ffmpeg -version | head -1
