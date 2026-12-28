@@ -41,8 +41,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Checkout fork rea-video (kode alatnya ada di repo ini)
+      - name: Checkout ramping (kode alat saja, tanpa 77 MB video contoh di docs/)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: |
+            rea_video
+            pyproject.toml
+            LICENSE
+            NOTICE
+          sparse-checkout-cone-mode: false
 
       - name: Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
