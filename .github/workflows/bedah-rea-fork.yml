@@ -1,0 +1,133 @@
+name: Bedah rea-video
+
+# Bedah resep video referensi pakai rea-video (fork bangdogill/rea-video dari
+# JuneYaooo/rea-video, Apache-2.0) di runner GitHub, bukan di VM lokal.
+# Video sumber TIDAK di-commit ke repo
+# publik ini: dia diunduh runner dari input URL, dibedah, lalu yang keluar
+# hanya artifact laporan (report.html, VIDEO.md, frame per shot, JSON).
+# Tanpa API key / model berbayar: mode lokal offline (--no-vlm), penilaian
+# visual frame dilakukan agent setelah artifact diunduh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "URL video: media langsung (.mp4 dll) atau URL halaman publik (dicoba via yt-dlp)"
+        required: true
+        type: string
+      bahan_name:
+        description: "Nama bahan untuk nama artifact, contoh: stickman-lumpur"
+        required: true
+        default: "bahan"
+        type: string
+      mode:
+        description: "lengkap = stems+ASR+OCR; cepat = tanpa pisah audio/ASR (jauh lebih ringan)"
+        required: true
+        default: "lengkap"
+        type: choice
+        options:
+          - lengkap
+          - cepat
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bedah-rea-${{ inputs.bahan_name }}
+  cancel-in-progress: false
+
+jobs:
+  bedah:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout ramping (kode alat saja, tanpa 77 MB video contoh di docs/)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: |
+            rea_video
+            pyproject.toml
+            LICENSE
+            NOTICE
+          sparse-checkout-cone-mode: false
+
+      - name: Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Cache pip + model rea-video
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/rea-video
+          key: rea-fork-py312-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            rea-fork-py312-${{ runner.os }}-
+
+      - name: Install ffmpeg + rea-video dari repo ini (extras ocr+asr)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install ".[ocr,asr]"
+          # rapidocr-onnxruntime menarik opencv-python (GUI) yang bentrok dengan
+          # opencv-python-headless; samakan dengan cara resmi repo-nya.
+          python -m pip uninstall -y opencv-python || true
+          # uninstall GUI ikut menghapus file cv2 bersama; wajib force-reinstall
+          # headless-nya (tanpa ini: AttributeError cv2.cvtColor, run #3 fork).
+          python -m pip install --force-reinstall "opencv-python-headless>=4.8,<5"
+          python -c "import cv2; assert hasattr(cv2, 'cvtColor'), 'cv2 rusak'; print('cv2 ok', cv2.__version__)"
+          python -m pip install yt-dlp
+          rea-video --help > /dev/null
+          ffmpeg -version | head -1
+
+      - name: Unduh video dari input URL (sementara, tidak di-commit)
+        env:
+          VIDEO_URL: ${{ inputs.video_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p kerja out
+          case "$VIDEO_URL" in
+            *.mp4|*.mov|*.webm|*.mkv|*.m4v|*.mp4\?*|*.mov\?*|*.webm\?*)
+              echo "URL media langsung, unduh pakai curl"
+              curl -fL --retry 3 -o kerja/ref.mp4 "$VIDEO_URL"
+              ;;
+            *)
+              echo "URL halaman, coba yt-dlp"
+              yt-dlp --no-playlist -f "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b" \
+                --merge-output-format mp4 -o kerja/ref.mp4 "$VIDEO_URL"
+              ;;
+          esac
+          ls -lh kerja/ref.mp4
+          ffprobe -v error -show_entries format=duration,size \
+            -show_entries stream=codec_name,width,height,r_frame_rate \
+            -of default=nw=1 kerja/ref.mp4 | tee out/probe.txt
+
+      - name: Bedah video (rea-video decompose, offline tanpa VLM berbayar)
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = "cepat" ]; then
+            rea-video --lang en decompose kerja/ref.mp4 -o out/bedah \
+              --no-vlm --no-stems --no-asr --no-speakers --no-moments --ocr-lang en
+          else
+            rea-video --lang en decompose kerja/ref.mp4 -o out/bedah \
+              --no-vlm --ocr-lang en
+          fi
+          rea-video --lang en summary out/bedah/breakdown.json | tee out/summary.txt || true
+          echo "--- isi hasil bedah ---"
+          find out -type f | sort | head -100
+          du -sh out
+
+      - name: Upload artifact laporan (tanpa video sumber)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bedah-rea-${{ inputs.bahan_name }}-${{ github.run_number }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
